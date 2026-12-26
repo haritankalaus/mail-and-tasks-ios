@@ -1,0 +1,51 @@
+name: Build iPhone app
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the mail code
+        run: swift test --package-path MailCore
+      - name: Make the Xcode project
+        run: |
+          brew install --quiet xcodegen
+          xcodegen generate
+      - name: Build the .ipa
+        run: |
+          set -o pipefail
+          xcodebuild -project MailTasks.xcodeproj -scheme MailTasks -configuration Release -sdk iphoneos \
+            -destination generic/platform=iOS -derivedDataPath build/device \
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} build | tee build-device.log | grep -E "error:|warning: .*App/|BUILD" 
+          mkdir -p out/Payload
+          cp -R build/device/Build/Products/Release-iphoneos/MailTasks.app out/Payload/
+          (cd out && zip -qry MailTasks.ipa Payload && rm -rf Payload)
+      - name: Run it on a simulator
+        run: |
+          set -o pipefail
+          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if 'iPhone' in x['name']][-1])")
+          xcodebuild -project MailTasks.xcodeproj -scheme MailTasks -configuration Debug -destination "id=$id" \
+            -derivedDataPath build/sim build | grep -E "error:|BUILD"
+          xcrun simctl boot "$id" || true
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" build/sim/Build/Products/Debug-iphonesimulator/MailTasks.app
+          mkdir -p out/screens
+          for tab in tasks mail clean accounts; do
+            xcrun simctl terminate "$id" app.mailtasks.ios || true
+            xcrun simctl launch "$id" app.mailtasks.ios -demo -tab $tab
+            sleep 8
+            xcrun simctl io "$id" screenshot out/screens/$tab.png
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MailTasks
+          path: out

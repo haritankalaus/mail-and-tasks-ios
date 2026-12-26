@@ -1,0 +1,8 @@
+.DS_Store
+*.xcodeproj
+App/Info.plist
+.build/
+build/
+*.ipa
+*.mobileprovision
+*.p12

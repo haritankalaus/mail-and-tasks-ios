@@ -1,0 +1,35 @@
+name: MailTasks
+options:
+  bundleIdPrefix: app.mailtasks
+  deploymentTarget: { iOS: "17.0" }
+packages:
+  MailCore: { path: MailCore }
+targets:
+  MailTasks:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies: [{ package: MailCore }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.mailtasks.ios
+        PRODUCT_NAME: MailTasks
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Mail and tasks
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [app.mailtasks.refresh]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        ITSAppUsesNonExemptEncryption: false
+schemes:
+  MailTasks:
+    build: { targets: { MailTasks: all } }
