@@ -11,7 +11,8 @@ struct Backup: Transferable {
 
 struct AccountsView: View {
     @EnvironmentObject var store: AppStore
-    @State private var adding = false
+    // "-add" opens the form for the simulator screenshots.
+    @State private var adding = CommandLine.arguments.contains("-add")
     @State private var removing: MailAccount?
     @State private var restoring = false
 
@@ -53,6 +54,7 @@ struct AddAccountView: View {
     @State private var email = ""
     @State private var name = ""
     @State private var password = ""
+    @State private var showPassword = false
     @State private var host = ""
     @State private var username = ""
     @State private var port = "993"
@@ -62,7 +64,7 @@ struct AddAccountView: View {
 
     private var help: (String, URL?) {
         switch provider {
-        case .gmail: return ("Gmail needs an app password, not your normal one. Turn on 2-Step Verification for the account, then create an app password and paste it here.", URL(string: "https://myaccount.google.com/apppasswords"))
+        case .gmail: return ("Gmail needs an app password, not your normal one. Turn on 2-Step Verification for the account, then create an app password. Google shows a 16-letter code. Copy it, come back here and paste it.", URL(string: "https://myaccount.google.com/apppasswords"))
         case .outlook: return ("Works for personal Outlook.com and work Microsoft 365 accounts. Microsoft shows its own sign-in page. The app ID comes from your one-time registration with Microsoft, and is the same for every Outlook account. Your company may need to approve the app.", nil)
         case .icloud: return ("iCloud needs an app-specific password. Create one under Sign-In and Security.", URL(string: "https://account.apple.com"))
         case .yahoo: return ("Yahoo needs an app password. Create one under Account security.", URL(string: "https://login.yahoo.com/account/security"))
@@ -82,7 +84,16 @@ struct AddAccountView: View {
                         TextField("Microsoft app ID", text: $appID).textInputAutocapitalization(.never).autocorrectionDisabled()
                     } else {
                     TextField("Email address", text: $email).keyboardType(.emailAddress).textContentType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField(provider == .other ? "Password" : "App password", text: $password)
+                    HStack {
+                        Group {
+                            if showPassword { TextField(passwordLabel, text: $password) } else { SecureField(passwordLabel, text: $password) }
+                        }.textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button(showPassword ? "Hide" : "Show") { showPassword.toggle() }.buttonStyle(.borderless)
+                    }
+                    PasteButton(payloadType: String.self) { copied in
+                        guard let text = copied.first else { return }
+                        Task { @MainActor in password = text.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    }
                     }
                     TextField("Name, such as Home or Office", text: $name)
                     if provider == .other {
@@ -92,13 +103,14 @@ struct AddAccountView: View {
                     }
                 } footer: {
                     VStack(alignment: .leading, spacing: 8) {
-                        if let problem { Text(problem).foregroundStyle(.red) }
                         Text(help.0)
                         if let u = help.1 { Link("Open the password page", destination: u).underline() }
                     }
                 }
-                Button { Task { await add() } } label: { if busy { HStack { ProgressView(); Text("Signing in…") } } else { Text("Sign in") } }
-                    .disabled(busy || (provider == .outlook ? appID.isEmpty : !email.contains("@") || password.isEmpty) || (provider == .other && host.isEmpty))
+                Section {
+                    Button { Task { await add() } } label: { if busy { HStack { ProgressView(); Text("Signing in…") } } else { Text("Sign in") } }
+                        .disabled(busy)
+                } footer: { if let problem { Text(problem).font(.subheadline).foregroundStyle(.red) } }
             }
             .navigationTitle("Add account").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
@@ -106,7 +118,10 @@ struct AddAccountView: View {
         }
     }
 
+    private var passwordLabel: String { provider == .other ? "Password" : "App password" }
+
     private func add() async {
+        if let missing = SignInCheck.missing(provider: provider, email: email, password: password, appID: appID, host: host) { problem = missing; return }
         if provider == .outlook { return await addOutlook() }
         let mail = email.trimmingCharacters(in: .whitespaces).lowercased(), user = username.trimmingCharacters(in: .whitespaces)
         guard !store.saved.accounts.contains(where: { $0.email == mail }) else { problem = "That account is already here."; return }

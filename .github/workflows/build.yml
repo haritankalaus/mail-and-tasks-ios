@@ -65,20 +65,24 @@ jobs:
           xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" build/sim/Build/Products/Debug-iphonesimulator/MailTasks.app
           mkdir -p out/screens
-          for tab in home tasks mail clean accounts; do
+          for tab in home tasks mail clean accounts add; do
             xcrun simctl terminate "$id" app.mailtasks.ios || true
-            xcrun simctl launch "$id" app.mailtasks.ios -demo -tab $tab
+            xcrun simctl launch "$id" app.mailtasks.ios -demo $([ $tab = add ] && echo "-tab accounts -add" || echo "-tab $tab")
             sleep 8
             xcrun simctl io "$id" screenshot out/screens/$tab.png
-            xcrun simctl spawn "$id" launchctl list | grep -q app.mailtasks.ios || { echo "error: the app closed on $tab"; exit 1; }
+            # Read the whole list first: grep -q on the pipe stops launchctl early, which looks like a failure.
+            running=$(xcrun simctl spawn "$id" launchctl list)
+            grep -q app.mailtasks.ios <<< "$running" || { echo "error: the app closed on $tab"; exit 1; }
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: screens
           path: out/screens
+      - name: Put the screenshots on the releases page
+        if: always() && github.ref == 'refs/heads/main'
+        run: gh release upload "$TAG" out/screens/*.png
       - name: Mark the release as checked
         if: github.ref == 'refs/heads/main'
         run: |
-          gh release upload "$TAG" out/screens/*.png
           gh release edit "$TAG" --prerelease=false --latest --notes "Unsigned iPhone app. Opened on a simulator without problems."
