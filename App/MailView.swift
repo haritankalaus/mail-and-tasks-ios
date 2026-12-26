@@ -33,7 +33,7 @@ struct MailView: View {
                         if let p = store.problems[a.id] { Label("\(a.label): \(p)", systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.red) }
                     }
                     if let problem { Text(problem).font(.subheadline).foregroundStyle(.red) }
-                    if !shown.isEmpty { selectAll(chosen: chosen.count, shown: shown) }
+                    if !visible.isEmpty { selectPage(visible, paged: paging.pages > 1) }
                     ForEach(visible) { m in
                         row(m)
                             .swipeActions(edge: .trailing) {
@@ -57,11 +57,13 @@ struct MailView: View {
                     }
                 }
                 .listStyle(.plain)
-                .onChange(of: page) { scroll.scrollTo(results == nil ? "top" : visible.first?.id ?? "top", anchor: .top) }
+                .onChange(of: page) { picked = []; scroll.scrollTo(results == nil ? "top" : visible.first?.id ?? "top", anchor: .top) }
             }
-            .safeAreaInset(edge: .bottom) { if selecting { selectionBar(chosen, visible: visible) } }
+            .safeAreaInset(edge: .bottom) { if selecting { selectionBar(chosen, visible: visible, shown: shown) } }
             .confirmationDialog("Move \(chosen.count.formatted()) \(chosen.count == 1 ? "email" : "emails") to trash?", isPresented: $asking, titleVisibility: .visible) {
                 Button("Move to trash", role: .destructive) { run { await act(chosen, .trash) } }
+            } message: {
+                if chosen.count > visible.count { Text("This includes emails on pages you are not looking at.") }
             }
             .navigationTitle(selecting ? "\(chosen.count.formatted()) selected" : "Mail")
             .navigationDestination(for: MailMessage.self) { MessageView(message: $0) }
@@ -86,7 +88,7 @@ struct MailView: View {
                 guard CommandLine.arguments.contains("-select") else { return }
                 store.category = .promotions
                 try? await Task.sleep(for: .seconds(1))
-                selecting = true; picked = Set(self.shown.prefix(3).map(\.id))
+                selecting = true; picked = Set(self.shown.prefix(100).map(\.id))
             }
             .refreshable { await store.check() }
         }
@@ -117,14 +119,14 @@ struct MailView: View {
         }.buttonStyle(.bordered)
     }
 
-    /// Always in the list, so that everything can be picked without tapping Select first.
-    private func selectAll(chosen: Int, shown: [MailMessage]) -> some View {
-        let all = chosen == shown.count
-        return Button { selecting = true; picked = all ? [] : Set(shown.map(\.id)) } label: {
+    /// Picks only the emails on this page, so nothing the person hasn't seen is selected.
+    private func selectPage(_ visible: [MailMessage], paged: Bool) -> some View {
+        let count = visible.filter { picked.contains($0.id) }.count, all = selecting && count == visible.count
+        return Button { selecting = true; picked = all ? [] : Set(visible.map(\.id)) } label: {
             HStack {
-                Image(systemName: all ? "checkmark.square.fill" : chosen > 0 ? "minus.square.fill" : "square")
-                    .font(.title2).foregroundStyle(chosen > 0 ? Color.primary : .secondary)
-                Text("Select all \(shown.count.formatted())")
+                Image(systemName: all ? "checkmark.square.fill" : count > 0 ? "minus.square.fill" : "square")
+                    .font(.title2).foregroundStyle(count > 0 ? Color.primary : .secondary)
+                Text(paged ? "Select the \(visible.count.formatted()) on this page" : "Select all \(visible.count.formatted())")
             }.contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(working).accessibilityAddTraits(all ? .isSelected : [])
     }
@@ -144,10 +146,13 @@ struct MailView: View {
         }
     }
 
-    private func selectionBar(_ chosen: [MailMessage], visible: [MailMessage]) -> some View {
+    private func selectionBar(_ chosen: [MailMessage], visible: [MailMessage], shown: [MailMessage]) -> some View {
         VStack(spacing: 10) {
             HStack {
-                Button("Select page") { picked.formUnion(visible.map(\.id)) }
+                // Offered only once the whole page is picked, since it reaches emails on other pages.
+                if shown.count > visible.count, chosen.count >= visible.count, chosen.count < shown.count {
+                    Button("Select all \(shown.count.formatted()) on every page") { picked = Set(shown.map(\.id)) }
+                } else { Text("\(chosen.count.formatted()) selected").foregroundStyle(.secondary) }
                 Spacer()
                 if working { ProgressView(); Spacer() }
                 Button("Clear") { picked = [] }.disabled(chosen.isEmpty)
