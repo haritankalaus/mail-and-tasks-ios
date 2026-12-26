@@ -31,8 +31,9 @@ jobs:
         run: REACH=1 swift test --package-path MailCore
       - name: Make the Xcode project
         run: |
-          brew install --quiet xcodegen
-          xcodegen generate
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
       - name: Build the .ipa
         run: |
           set -o pipefail
