@@ -7,7 +7,9 @@ import MailCore
 @MainActor
 final class Microsoft: NSObject, ASWebAuthenticationPresentationContextProviding {
     static let shared = Microsoft()
-    static let redirect = "mailtasks://auth"
+    // The form Microsoft documents for iOS apps. It stays the same even if signing changes the bundle ID.
+    static let scheme = "msauth.app.mailtasks.ios"
+    static let redirect = scheme + "://auth"
 
     private let scope = "openid profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All"
     private let base = URL(string: "https://login.microsoftonline.com/common/oauth2/v2.0/")!
@@ -28,7 +30,7 @@ final class Microsoft: NSObject, ASWebAuthenticationPresentationContextProviding
                           "code_challenge": challenge, "code_challenge_method": "S256", "prompt": "select_account"].map { URLQueryItem(name: $0, value: $1) }
         let page = url.url!
         let back: URL = try await withCheckedThrowingContinuation { c in
-            let s = ASWebAuthenticationSession(url: page, callbackURLScheme: "mailtasks") { url, error in
+            let s = ASWebAuthenticationSession(url: page, callbackURLScheme: Microsoft.scheme) { url, error in
                 if let url { c.resume(returning: url) }
                 else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin { c.resume(throwing: CancellationError()) }
                 else { c.resume(throwing: MailError.signIn(error?.localizedDescription ?? "")) }
