@@ -67,9 +67,13 @@ jobs:
           xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" build/sim/Build/Products/Debug-iphonesimulator/MailTasks.app
           mkdir -p out/screens
-          for tab in home tasks mail clean accounts add select; do
+          # Mac minutes are limited, so a branch can name the few screens it needs in ci/screens.
+          for tab in $(cat ci/screens 2>/dev/null || echo home tasks mail clean accounts add select); do
             xcrun simctl terminate "$id" app.mailtasks.ios || true
-            xcrun simctl launch "$id" app.mailtasks.ios -demo $(case $tab in add) echo "-tab accounts -add";; select) echo "-tab mail -select";; *) echo "-tab $tab";; esac)
+            args="-tab $tab"
+            if [ $tab = add ]; then args="-tab accounts -add"; fi
+            if [ $tab = select ]; then args="-tab mail -select"; fi
+            xcrun simctl launch "$id" app.mailtasks.ios -demo $args
             # The simulator is slow here, and a screenshot taken too early is blank.
             sleep 20
             xcrun simctl io "$id" screenshot out/screens/$tab.png
