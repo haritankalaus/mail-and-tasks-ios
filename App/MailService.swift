@@ -85,8 +85,8 @@ enum MailService {
         }
     }
 
-    static func setSeen(_ m: MailMessage, _ seen: Bool, _ account: MailAccount) async throws {
-        try await with(account) { c in try await check(c, m.uidValidity); try await c.setSeen([m.uid], seen) }
+    static func setSeen(_ uids: [UInt32], validity: UInt32, _ seen: Bool, _ account: MailAccount) async throws {
+        try await with(account) { c in try await check(c, validity); try await c.setSeen(uids, seen) }
     }
 
     /// A server can renumber a folder. The old numbers would then point at other mail.

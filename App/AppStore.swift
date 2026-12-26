@@ -130,24 +130,57 @@ final class AppStore: ObservableObject {
 
     // MARK: Mail actions
 
-    func act(_ m: MailMessage, _ to: MailService.Destination) async {
-        guard let a = account(m.accountID) else { return }
-        do {
-            let move = try await MailService.move([m.uid], validity: m.uidValidity, to: to, a)
-            forget([m.id])
-            notice = Notice(text: to == .trash ? "Moved to trash" : "Archived") { [weak self] in
-                try await MailService.undo(move, a); await self?.check()
-            }
-        } catch { notice = Notice(text: error.localizedDescription) }
+    /// One group for each connection a job needs.
+    private func groups(_ list: [MailMessage]) -> [(account: MailAccount, validity: UInt32, mail: [MailMessage])] {
+        struct Key: Hashable { let account: UUID, validity: UInt32 }
+        var out: [(account: MailAccount, validity: UInt32, mail: [MailMessage])] = []
+        for (k, mail) in Dictionary(grouping: list, by: { Key(account: $0.accountID, validity: $0.uidValidity) }) {
+            if let a = account(k.account) { out.append((account: a, validity: k.validity, mail: mail)) }
+        }
+        return out
     }
 
-    func setSeen(_ m: MailMessage, _ seen: Bool) async {
-        guard !demo, let a = account(m.accountID) else { return }
-        do {
-            try await MailService.setSeen(m, seen, a)
-            if let i = saved.messages.firstIndex(where: { $0.id == m.id }) { saved.messages[i].unread = !seen }
-            persist()
-        } catch { notice = Notice(text: error.localizedDescription) }
+    /// Moves mail in one or more accounts, and returns the ids of what was moved.
+    @discardableResult
+    func act(_ list: [MailMessage], _ to: MailService.Destination) async -> Set<String> {
+        guard !demo else { return [] }
+        var moves: [(IMAPClient.Move, MailAccount)] = [], moved: Set<String> = [], failed: String?
+        for g in groups(list) {
+            do {
+                moves.append((try await MailService.move(g.mail.map(\.uid), validity: g.validity, to: to, g.account), g.account))
+                moved.formUnion(g.mail.map(\.id))
+            } catch { failed = "\(g.account.label): \(error.localizedDescription)" }
+        }
+        if !moved.isEmpty { forget(moved) }
+        if let failed {
+            notice = Notice(text: failed)
+            // Part of a large group may have moved before the error, so read the inbox again.
+            await check()
+        } else if !moved.isEmpty {
+            let done = moves, what = moved.count == 1 ? "" : "\(moved.count.formatted()) emails "
+            let text = to == .trash ? "\(what)moved to trash" : "\(what)archived"
+            notice = Notice(text: text.prefix(1).uppercased() + text.dropFirst()) { [weak self] in
+                for (move, a) in done { try await MailService.undo(move, a) }
+                await self?.check()
+            }
+        }
+        return moved
+    }
+
+    /// Marks mail as read or unread, and returns the ids of what was changed.
+    @discardableResult
+    func setSeen(_ list: [MailMessage], _ seen: Bool) async -> Set<String> {
+        guard !demo else { return [] }
+        var changed: Set<String> = []
+        for g in groups(list) {
+            do {
+                try await MailService.setSeen(g.mail.map(\.uid), validity: g.validity, seen, g.account)
+                changed.formUnion(g.mail.map(\.id))
+            } catch { notice = Notice(text: "\(g.account.label): \(error.localizedDescription)") }
+        }
+        for i in saved.messages.indices where changed.contains(saved.messages[i].id) { saved.messages[i].unread = !seen }
+        if !changed.isEmpty { persist() }
+        return changed
     }
 
     func forget(_ ids: Set<String>) { saved.messages.removeAll { ids.contains($0.id) }; persist() }
@@ -239,13 +272,14 @@ enum Demo {
             MailMessage(accountID: a.id, uid: i, uidValidity: 1, messageID: "<\(i)@example>", fromName: f, fromAddress: "hello@example.com", subject: s,
                         date: Date().addingTimeInterval(-Double(i) * 5400), unread: unread, category: k)
         }
+        let sale = (10..<240).map { mail(UInt32($0), home, "Shoe Shop", "Offer \($0 - 9): 30% off", .promotions, $0 % 3 == 0) }
         return .init(accounts: [home, work], messages: [
             mail(1, work, "Priya Shah", "January schedule: can you confirm?", .main, true),
             mail(2, home, "City Power", "Your electricity bill is ready", .bills, true),
             mail(3, home, "Alex Moreno", "Dinner on Saturday", .main, false),
             mail(4, work, "Facilities", "Office closed on January 1", .main, false),
             mail(5, home, "Shoe Shop", "30% off this weekend", .promotions, true),
-        ], tasks: [
+        ] + sale, tasks: [
             TaskItem(title: "Your electricity bill is ready", kind: .payment, due: day(2), amount: 84.2, account: "Home", note: "From City Power"),
             TaskItem(title: "Credit card payment", kind: .payment, due: day(6), amount: 312.5, account: "Home"),
             TaskItem(title: "Water bill", kind: .payment, due: day(-2), amount: 41.75, account: "Home"),
