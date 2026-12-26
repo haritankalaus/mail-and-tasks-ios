@@ -11,8 +11,7 @@ struct Backup: Transferable {
 
 struct AccountsView: View {
     @EnvironmentObject var store: AppStore
-    // "-add" opens the form for the simulator screenshots.
-    @State private var adding = CommandLine.arguments.contains("-add")
+    @State private var adding = false
     @State private var removing: MailAccount?
     @State private var restoring = false
 
@@ -38,6 +37,8 @@ struct AccountsView: View {
                 }
             }
             .navigationTitle("Accounts")
+            // "-add" opens the form for the simulator screenshots.
+            .task { if CommandLine.arguments.contains("-add") { adding = true } }
             .fileImporter(isPresented: $restoring, allowedContentTypes: [.json]) { if case .success(let u) = $0 { store.restore(u) } }
             .sheet(isPresented: $adding) { AddAccountView() }
             .confirmationDialog("Remove \(removing?.label ?? "this account") from the app?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {

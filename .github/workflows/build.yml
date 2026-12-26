@@ -33,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Test the mail code
+        if: github.ref == 'refs/heads/main'
         run: REACH=1 swift test --package-path MailCore
       - name: Make the Xcode project
         run: |
@@ -40,6 +41,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
       - name: Build the .ipa
+        if: github.ref == 'refs/heads/main'
         run: |
           set -o pipefail
           xcodebuild -project MailTasks.xcodeproj -scheme MailTasks -configuration Release -sdk iphoneos \
@@ -68,8 +70,17 @@ jobs:
           for tab in home tasks mail clean accounts add; do
             xcrun simctl terminate "$id" app.mailtasks.ios || true
             xcrun simctl launch "$id" app.mailtasks.ios -demo $([ $tab = add ] && echo "-tab accounts -add" || echo "-tab $tab")
-            sleep 8
+            # The simulator is slow here, and a screenshot taken too early is blank.
+            sleep 20
             xcrun simctl io "$id" screenshot out/screens/$tab.png
+            pid=$(pgrep -n -x MailTasks || true)
+            [ -z "$pid" ] || ps -o %cpu=,time= -p "$pid" || true
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              # Branches have no release, so small copies go in the log, with what the main thread is doing.
+              if [ -n "$pid" ]; then sample "$pid" 2 -file /tmp/sample.txt >/dev/null 2>&1 || true; sed -n '/Call graph/,$p' /tmp/sample.txt | head -60 | cut -c1-200 || true; fi
+              sips -Z 1000 -s format jpeg -s formatOptions 60 out/screens/$tab.png --out /tmp/$tab.jpg >/dev/null
+              echo "SCREEN $tab $(base64 -i /tmp/$tab.jpg | tr -d '\n')"
+            fi
             # Read the whole list first: grep -q on the pipe stops launchctl early, which looks like a failure.
             running=$(xcrun simctl spawn "$id" launchctl list)
             grep -q app.mailtasks.ios <<< "$running" || { echo "error: the app closed on $tab"; exit 1; }

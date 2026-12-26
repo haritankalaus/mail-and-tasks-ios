@@ -248,6 +248,7 @@ enum Demo {
         ], tasks: [
             TaskItem(title: "Your electricity bill is ready", kind: .payment, due: day(2), amount: 84.2, account: "Home", note: "From City Power"),
             TaskItem(title: "Credit card payment", kind: .payment, due: day(6), amount: 312.5, account: "Home"),
+            TaskItem(title: "Water bill", kind: .payment, due: day(-2), amount: 41.75, account: "Home"),
             TaskItem(title: "Send signed contract", kind: .deadline, due: day(-1), account: "Office"),
             TaskItem(title: "Confirm January schedule", kind: .reply, due: day(0), account: "Office"),
             TaskItem(title: "Car insurance renewal", kind: .payment, stage: .doing, due: day(12), amount: 148, account: "Home"),
