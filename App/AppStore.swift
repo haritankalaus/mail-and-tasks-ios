@@ -6,19 +6,16 @@ import UserNotifications
 final class AppStore: ObservableObject {
     static let shared = AppStore()
 
-    struct Saved: Codable {
-        var accounts: [MailAccount] = []
-        var messages: [MailMessage] = []
-        var tasks: [TaskItem] = []
-        /// Emails already looked at for tasks, so a deleted task does not come back.
-        var scanned: [String] = []
-        var lastCheck: Date?
-    }
-
-    @Published private(set) var saved = Saved()
+    @Published private(set) var saved = SavedData()
     @Published private(set) var checking = false
     @Published private(set) var problems: [UUID: String] = [:]
     @Published var notice: Notice?
+    @Published var tab: String = {
+        let a = ProcessInfo.processInfo.arguments
+        guard let i = a.firstIndex(of: "-tab"), i + 1 < a.count else { return "home" }
+        return a[i + 1]
+    }()
+    @Published var category: MailCategory = .main
     let demo = ProcessInfo.processInfo.arguments.contains("-demo")
 
     struct Notice: Identifiable { let id = UUID(); let text: String; var undo: (() async throws -> Void)? }
@@ -38,7 +35,7 @@ final class AppStore: ObservableObject {
 
     private func load() {
         guard FileManager.default.fileExists(atPath: file.path) else { return }
-        do { saved = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: file)); locked = false }
+        do { saved = try JSONDecoder().decode(SavedData.self, from: Data(contentsOf: file)); locked = false }
         catch is DecodingError {
             try? FileManager.default.moveItem(at: file, to: file.deletingLastPathComponent().appending(path: "store-\(Int(Date().timeIntervalSince1970)).bad"))
             notice = Notice(text: "Saved tasks could not be read. A copy was kept.")
@@ -179,6 +176,17 @@ final class AppStore: ObservableObject {
         notice = Notice(text: "Task deleted") { [weak self] in self?.save(t) }
     }
 
+    func restore(_ url: URL) {
+        let open = url.startAccessingSecurityScopedResource()
+        defer { if open { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let n = saved.restore(tasks: try JSONDecoder().decode([TaskItem].self, from: Data(contentsOf: url)))
+            persist()
+            Reminders.reschedule(saved.tasks)
+            notice = Notice(text: n == 1 ? "1 task restored" : "\(n) tasks restored")
+        } catch { notice = Notice(text: "That file is not a task backup.") }
+    }
+
     func task(from m: MailMessage, body: String?) -> TaskItem {
         if let old = saved.tasks.first(where: { $0.sourceMessageID == key(m) }) { return old }
         let f = AppStore.finder.find(subject: m.subject, body: body ?? "", received: m.date)
@@ -222,7 +230,7 @@ enum Reminders {
 
 /// Made-up data for screenshots. Used only when the app is started with `-demo`.
 enum Demo {
-    static var data: AppStore.Saved {
+    static var data: SavedData {
         let home = MailAccount(name: "Home", email: "sam@example.com", provider: .gmail, host: "imap.gmail.com", username: "sam@example.com")
         let work = MailAccount(name: "Office", email: "sam@work.example", provider: .other, host: "imap.work.example", username: "sam@work.example")
         let cal = Calendar.current, today = cal.startOfDay(for: Date())

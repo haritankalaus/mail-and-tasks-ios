@@ -33,8 +33,6 @@ struct TasksView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section { DueBanner(tasks: store.saved.tasks) }
-                    .listRowBackground(Color.sun)
                 Section {
                     Picker("Stage", selection: $stage) {
                         ForEach(TaskStage.allCases) { Text("\($0.title) \(count($0))").tag($0) }
@@ -76,29 +74,6 @@ struct TasksView: View {
             .refreshable { await store.check() }
             .sheet(item: $editing) { TaskEditor(task: $0) }
         }
-    }
-}
-
-struct DueBanner: View {
-    let tasks: [TaskItem]
-
-    var body: some View {
-        let pays = tasks.filter { $0.kind == .payment && $0.stage != .done && $0.due.map { daysAway($0) <= 30 } == true }
-            .sorted { $0.due! < $1.due! }
-        let sums = Dictionary(grouping: pays.filter { $0.amount != nil }, by: \.currency)
-            .map { c, l in l.reduce(Decimal(0)) { $0 + ($1.amount ?? 0) }.formatted(.currency(code: c)) }.sorted()
-        let blank = pays.filter { $0.amount == nil }.count
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Payments due in 30 days").font(.subheadline)
-            Text(sums.isEmpty ? (pays.isEmpty ? "None" : "\(pays.count)") : sums.joined(separator: " + "))
-                .font(.system(size: 42, weight: .heavy)).minimumScaleFactor(0.5).lineLimit(2)
-            if let n = pays.first, let d = n.due {
-                Text("Next: \(n.title). \(dueText(d))." + (blank > 0 && !sums.isEmpty ? " \(blank) without an amount." : "")).font(.subheadline)
-            }
-        }
-        .foregroundStyle(.black)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
     }
 }
 

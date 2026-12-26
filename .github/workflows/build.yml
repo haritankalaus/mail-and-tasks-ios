@@ -8,13 +8,27 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start a test mail server
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q dovecot-imapd
+          sudo systemctl stop dovecot || true
+          ci/imap-server.sh
+      - name: Test the mail code against it
+        run: IMAP_SERVER=1 swift test --package-path MailCore
   build:
+    needs: test
     runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Test the mail code
-        run: swift test --package-path MailCore
+        run: REACH=1 swift test --package-path MailCore
       - name: Make the Xcode project
         run: |
           brew install --quiet xcodegen
@@ -38,7 +52,7 @@ jobs:
           xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" build/sim/Build/Products/Debug-iphonesimulator/MailTasks.app
           mkdir -p out/screens
-          for tab in tasks mail clean accounts; do
+          for tab in home tasks mail clean accounts; do
             xcrun simctl terminate "$id" app.mailtasks.ios || true
             xcrun simctl launch "$id" app.mailtasks.ios -demo -tab $tab
             sleep 8

@@ -27,7 +27,7 @@ enum MailService {
         try await with(account) { c in
             let validity = try await c.select("INBOX", readOnly: true)
             let since = "SINCE " + IMAPClient.searchDate(Date().addingTimeInterval(-30 * 86400))
-            let uids = Array(try await c.search([.text(since)]).sorted().suffix(500))
+            let uids = Array(try await c.search([.text(since)]).sorted().suffix(3000))
             let unseen = Set(try await c.search([.text("UNSEEN " + since)]))
             let old = Dictionary(known.filter { $0.uidValidity == validity }.map { ($0.uid, $0) }, uniquingKeysWith: { a, _ in a })
             let fresh = try await messages(uids.filter { old[$0] == nil }, account: account, client: c, validity: validity)

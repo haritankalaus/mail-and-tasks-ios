@@ -1,10 +1,19 @@
 import SwiftUI
 import MailCore
+import UniformTypeIdentifiers
+
+struct Backup: Transferable {
+    let tasks: [TaskItem]
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .json) { try JSONEncoder().encode($0.tasks) }.suggestedFileName("Mail and tasks backup.json")
+    }
+}
 
 struct AccountsView: View {
     @EnvironmentObject var store: AppStore
     @State private var adding = false
     @State private var removing: MailAccount?
+    @State private var restoring = false
 
     var body: some View {
         NavigationStack {
@@ -19,11 +28,16 @@ struct AccountsView: View {
                     }
                     Button { adding = true } label: { Label("Add account", systemImage: "plus") }
                 } footer: { Text("Your mail goes straight between this iPhone and your mail provider. Passwords stay in the iPhone's Keychain.") }
+                Section {
+                    ShareLink("Back up tasks", item: Backup(tasks: store.saved.tasks), preview: SharePreview("Task backup"))
+                    Button { restoring = true } label: { Label("Restore tasks from a backup", systemImage: "square.and.arrow.down") }
+                } header: { Text("Backup") } footer: { Text("Installing an update over the app keeps everything. Deleting the app erases its tasks, so save a backup to Files first. Backups don't include passwords.") }
                 Section("Checking for mail") {
                     Text("While the app is open, it checks every two minutes. When it is closed, it asks iOS for a check every hour, but iOS decides when that happens. Swiping the app away stops those checks until you open it again.").font(.subheadline)
                 }
             }
             .navigationTitle("Accounts")
+            .fileImporter(isPresented: $restoring, allowedContentTypes: [.json]) { if case .success(let u) = $0 { store.restore(u) } }
             .sheet(isPresented: $adding) { AddAccountView() }
             .confirmationDialog("Remove \(removing?.label ?? "this account") from the app?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
                 Button("Remove account", role: .destructive) { if let a = removing { store.remove(a) } }

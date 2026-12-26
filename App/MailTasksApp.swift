@@ -38,14 +38,9 @@ extension Color { static let sun = Color(red: 1, green: 0.847, blue: 0.29) }
 
 struct RootView: View {
     @EnvironmentObject var store: AppStore
-    @State private var tab: String = {
-        let a = ProcessInfo.processInfo.arguments
-        guard let i = a.firstIndex(of: "-tab"), i + 1 < a.count else { return "tasks" }
-        return a[i + 1]
-    }()
-
     var body: some View {
-        TabView(selection: $tab) {
+        TabView(selection: $store.tab) {
+            HomeView().tabItem { Label("Home", systemImage: "house") }.tag("home")
             TasksView().tabItem { Label("Tasks", systemImage: "checklist") }.tag("tasks")
             MailView().tabItem { Label("Mail", systemImage: "envelope") }.tag("mail")
             CleanUpView().tabItem { Label("Clean up", systemImage: "trash") }.tag("clean")

@@ -3,7 +3,6 @@ import MailCore
 
 struct MailView: View {
     @EnvironmentObject var store: AppStore
-    @State private var category: MailCategory = .main
     @State private var account: UUID?
     @State private var unreadOnly = false
     @State private var text = ""
@@ -12,7 +11,7 @@ struct MailView: View {
     @State private var problem: String?
 
     private var shown: [MailMessage] {
-        (results ?? store.saved.messages.filter { $0.category == category })
+        (results ?? store.saved.messages.filter { $0.category == store.category })
             .filter { (account == nil || $0.accountID == account) && (!unreadOnly || $0.unread) }
     }
 
@@ -24,11 +23,11 @@ struct MailView: View {
                         HStack {
                             ForEach(MailCategory.allCases) { c in
                                 let n = store.saved.messages.filter { $0.category == c && $0.unread && (account == nil || $0.accountID == account) }.count
-                                Button(n > 0 ? "\(c.title) \(n)" : c.title) { category = c }
+                                Button(n > 0 ? "\(c.title) \(n)" : c.title) { store.category = c }
                                     .buttonStyle(.borderedProminent)
-                                    .tint(c == category ? Color.primary : Color(.secondarySystemFill))
-                                    .foregroundStyle(c == category ? Color(.systemBackground) : Color.primary)
-                                    .accessibilityAddTraits(c == category ? .isSelected : [])
+                                    .tint(c == store.category ? Color.primary : Color(.secondarySystemFill))
+                                    .foregroundStyle(c == store.category ? Color(.systemBackground) : Color.primary)
+                                    .accessibilityAddTraits(c == store.category ? .isSelected : [])
                             }
                         }.padding(.horizontal)
                     }.listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
