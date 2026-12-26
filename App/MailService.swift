@@ -3,6 +3,8 @@ import MailCore
 
 /// Every job opens its own connection and closes it again.
 enum MailService {
+    static let log = ActivityLog(file: URL.applicationSupportDirectory.appending(path: "activity.log"))
+
     static func with<T>(_ account: MailAccount, secret: String? = nil, _ job: (IMAPClient) async throws -> T) async throws -> T {
         guard let secret = secret ?? Keychain.password(for: account.id) else {
             throw MailError.signIn("The sign-in is missing. Remove the account and add it again.")
@@ -10,13 +12,15 @@ enum MailService {
         // For Outlook the stored secret is a refresh token, traded for a short-lived access token.
         let credential: IMAPClient.Credential = account.provider == .outlook
             ? .token(try await Microsoft.shared.accessToken(account.id, refresh: secret)) : .password(secret)
-        let client = IMAPClient(transport: TLSTransport(host: account.host, port: account.port))
+        let tag = "\(account.provider.rawValue) \(account.id.uuidString.prefix(4))"
+        let client = IMAPClient(transport: TLSTransport(host: account.host, port: account.port)) { log.add("\(tag)  \($0)") }
         do {
             try await client.connect(username: account.username, credential: credential)
             let result = try await job(client)
             await client.logout()
             return result
         } catch {
+            log.add("\(tag)  Stopped: \(error.localizedDescription)")
             client.close()
             throw error
         }
@@ -96,25 +100,49 @@ enum MailService {
 
     enum Destination { case trash, archive }
 
+    /// Moves mail, on a new connection if one is lost. Throws only if nothing was tried: otherwise the result says what is left.
     static func move(_ uids: [UInt32], validity: UInt32, to: Destination, _ account: MailAccount,
                      progress: (@Sendable (Int) -> Void)? = nil) async throws -> IMAPClient.Move {
-        try await with(account) { c in
-            try await check(c, validity)
-            var folder = try await c.folder(to == .trash ? "\\Trash" : "\\Archive")
-            if to == .archive, folder == nil || c.isGmail { folder = try await c.folder("\\All") ?? folder }
-            guard let folder else {
-                throw to == .trash ? MailError.noTrash : MailError.server("This account has no archive folder.")
+        var left = uids, new: [UInt32] = [], last: IMAPClient.Move?
+        for attempt in 0..<3 {
+            let todo = left
+            do {
+                let m = try await with(account) { c in
+                    try await check(c, validity)
+                    var folder = try await c.folder(to == .trash ? "\\Trash" : "\\Archive")
+                    if to == .archive, folder == nil || c.isGmail { folder = try await c.folder("\\All") ?? folder }
+                    guard let folder else {
+                        throw to == .trash ? MailError.noTrash : MailError.server("This account has no archive folder.")
+                    }
+                    var now = todo
+                    if attempt > 0 {
+                        // The last group may have moved just before the connection ended.
+                        let here = Set(try await c.search([.text("UID 1:*")]))
+                        now = todo.filter { here.contains($0) }
+                    }
+                    let before = uids.count - now.count
+                    return try await c.move(now, from: "INBOX", to: folder) { progress?(before + $0) }
+                }
+                left = m.left; new += m.newUIDs; last = m
+                if left.isEmpty || !m.lostConnection || Task.isCancelled { break }
+            } catch {
+                guard let l = last else { throw error }
+                last = .init(from: l.from, to: l.to, newUIDs: [], count: 0, problem: error.localizedDescription)
+                if Task.isCancelled { break }
             }
-            return try await c.move(uids, from: "INBOX", to: folder, progress: progress)
+            try? await Task.sleep(for: .seconds(2))
         }
+        return .init(from: "INBOX", to: last?.to ?? "", newUIDs: new, count: uids.count - left.count, left: left,
+                     problem: left.isEmpty ? nil : last?.problem)
     }
 
     static func undo(_ move: IMAPClient.Move, _ account: MailAccount) async throws {
         guard !move.newUIDs.isEmpty else { throw MailError.server("Undo isn't available here. The mail is in \(move.to).") }
-        _ = try await with(account) { c in
+        let back = try await with(account) { c in
             _ = try await c.select(move.to)
             return try await c.move(move.newUIDs, from: move.to, to: "INBOX")
         }
+        if !back.left.isEmpty { throw MailError.server("\(back.left.count) emails are still in \(move.to). \(back.problem ?? "")") }
     }
 
     // MARK: Clean up

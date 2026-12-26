@@ -79,11 +79,16 @@ struct CleanUpView: View {
         job = Task {
             do {
                 let move = try await MailService.move(uids, validity: scan.validity, to: .trash, a) { n in Task { @MainActor in if busy != nil { busy = "Moving \(n.formatted()) of \(uids.count.formatted())…" } } }
-                store.forget(Set(store.saved.messages.filter { $0.accountID == a.id && gone.contains($0.uid) }.map(\.id)))
-                store.notice = .init(text: "Moved \(move.count.formatted()) to trash") { try await MailService.undo(move, a); await store.check() }
+                let left = Set(move.left)
+                store.forget(Set(store.saved.messages.filter { $0.accountID == a.id && gone.contains($0.uid) && !left.contains($0.uid) }.map(\.id)))
+                if move.count > 0 { store.notice = .init(text: "Moved \(move.count.formatted()) to trash") { try await MailService.undo(move, a); await store.check() } }
+                if !left.isEmpty {
+                    problem = Task.isCancelled ? "Stopped. \(left.count.formatted()) emails were not moved."
+                        : "\(left.count.formatted()) emails were not moved. Find promotions again to move them. \(move.problem ?? "")"
+                }
                 self.scan = nil
             } catch {
-                problem = "Stopped part way. Mail already moved is in the trash. " + (Task.isCancelled ? "" : error.localizedDescription)
+                problem = Task.isCancelled ? "Stopped. Nothing was moved." : error.localizedDescription
                 self.scan = nil
                 await store.check()
             }

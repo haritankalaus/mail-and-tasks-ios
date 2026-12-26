@@ -32,6 +32,9 @@ struct AccountsView: View {
                     ShareLink("Back up tasks", item: Backup(tasks: store.saved.tasks), preview: SharePreview("Task backup"))
                     Button { restoring = true } label: { Label("Restore tasks from a backup", systemImage: "square.and.arrow.down") }
                 } header: { Text("Backup") } footer: { Text("Installing an update over the app keeps everything. Deleting the app erases its tasks, so save a backup to Files first. Backups don't include passwords.") }
+                Section {
+                    NavigationLink("Activity log") { LogView() }
+                } footer: { Text("If something fails, share this log to get help. It has no passwords, email addresses or email contents.") }
                 Section("Checking for mail") {
                     Text("While the app is open, it checks every two minutes. When it is closed, it asks iOS for a check every hour, but iOS decides when that happens. Swiping the app away stops those checks until you open it again.").font(.subheadline)
                 }
@@ -44,6 +47,28 @@ struct AccountsView: View {
             .confirmationDialog("Remove \(removing?.label ?? "this account") from the app?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
                 Button("Remove account", role: .destructive) { if let a = removing { store.remove(a) } }
             } message: { Text("Nothing is deleted from the mailbox. Its tasks stay on your board.") }
+        }
+    }
+}
+
+struct LogView: View {
+    @State private var text = ""
+
+    var body: some View {
+        ScrollView {
+            Text(text.isEmpty ? "Nothing here yet." : text).font(.caption.monospaced()).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).padding()
+        }
+        .defaultScrollAnchor(.bottom)
+        .navigationTitle("Activity log").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Button("Copy") { UIPasteboard.general.string = text }.disabled(text.isEmpty)
+            ShareLink(item: text).disabled(text.isEmpty)
+        }
+        .onAppear {
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+            let log = MailService.log.text
+            text = log.isEmpty ? "" : log + "\nBuild \(version), iOS \(UIDevice.current.systemVersion)"
         }
     }
 }

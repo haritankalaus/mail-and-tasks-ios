@@ -27,6 +27,7 @@ final class AppStore: ObservableObject {
     }()
     /// Set when the saved file exists but can't be read, so that it is never overwritten with an empty one.
     private var locked = false
+    private var changing = 0
 
     init() {
         if demo { saved = Demo.data; return }
@@ -76,7 +77,8 @@ final class AppStore: ObservableObject {
     @discardableResult
     func check() async -> [TaskItem] {
         if locked { load() }
-        guard !demo, !checking, !locked, !saved.accounts.isEmpty else { return [] }
+        // Reading and changing the same mailbox at once gives the server more reason to refuse.
+        guard !demo, !checking, !locked, changing == 0, !saved.accounts.isEmpty else { return [] }
         checking = true
         defer { checking = false }
         var added: [TaskItem] = [], anyWorked = false
@@ -144,22 +146,25 @@ final class AppStore: ObservableObject {
     @discardableResult
     func act(_ list: [MailMessage], _ to: MailService.Destination) async -> Set<String> {
         guard !demo else { return [] }
+        changing += 1
         var moves: [(IMAPClient.Move, MailAccount)] = [], moved: Set<String> = [], failed: String?
         for g in groups(list) {
             do {
-                moves.append((try await MailService.move(g.mail.map(\.uid), validity: g.validity, to: to, g.account), g.account))
-                moved.formUnion(g.mail.map(\.id))
+                let move = try await MailService.move(g.mail.map(\.uid), validity: g.validity, to: to, g.account), left = Set(move.left)
+                if move.count > 0 { moves.append((move, g.account)) }
+                moved.formUnion(g.mail.filter { !left.contains($0.uid) }.map(\.id))
+                if !left.isEmpty { failed = "\(left.count.formatted()) not moved, try them again later. \(move.problem ?? "")" }
             } catch { failed = "\(g.account.label): \(error.localizedDescription)" }
         }
+        changing -= 1
         if !moved.isEmpty { forget(moved) }
-        if let failed {
-            notice = Notice(text: failed)
-            // Part of a large group may have moved before the error, so read the inbox again.
-            await check()
-        } else if !moved.isEmpty {
+        if moved.isEmpty { if let failed { notice = Notice(text: failed) } }
+        else {
             let done = moves, what = moved.count == 1 ? "" : "\(moved.count.formatted()) emails "
             let text = to == .trash ? "\(what)moved to trash" : "\(what)archived"
-            notice = Notice(text: text.prefix(1).uppercased() + text.dropFirst()) { [weak self] in
+            var words = text.prefix(1).uppercased() + String(text.dropFirst())
+            if let failed { words += ". " + failed }
+            notice = Notice(text: words) { [weak self] in
                 for (move, a) in done { try await MailService.undo(move, a) }
                 await self?.check()
             }

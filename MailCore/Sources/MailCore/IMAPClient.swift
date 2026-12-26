@@ -39,17 +39,32 @@ public final class IMAPClient: @unchecked Sendable {
         public let newUIDs: [UInt32]
         /// Message count, which can be known even when the server does not report the new UIDs.
         public let count: Int
+        /// Mail that is still in the folder it was to leave, and why.
+        public let left: [UInt32]
+        public let problem: String?
+        /// The connection ended, so a new one may be able to move what is left.
+        public let lostConnection: Bool
+
+        public init(from: String, to: String, newUIDs: [UInt32], count: Int, left: [UInt32] = [], problem: String? = nil, lostConnection: Bool = false) {
+            self.from = from; self.to = to; self.newUIDs = newUIDs; self.count = count
+            self.left = left; self.problem = problem; self.lostConnection = lostConnection
+        }
     }
 
     private let transport: MailTransport
     private let timeout: TimeInterval
+    private let retryDelay: TimeInterval
+    /// Told about every command: its name, the server's answer and the time it took. Never what was sent.
+    private let log: (@Sendable (String) -> Void)?
     private var buffer = Data()
     private var tagNumber = 0
     public private(set) var capabilities: Set<String> = []
     public private(set) var uidValidity: UInt32 = 0
     private var folders: [String: String]?
 
-    public init(transport: MailTransport, timeout: TimeInterval = 40) { self.transport = transport; self.timeout = timeout }
+    public init(transport: MailTransport, timeout: TimeInterval = 40, retryDelay: TimeInterval = 1, log: (@Sendable (String) -> Void)? = nil) {
+        self.transport = transport; self.timeout = timeout; self.retryDelay = retryDelay; self.log = log
+    }
 
     public var isGmail: Bool { capabilities.contains("X-GM-EXT-1") }
 
@@ -144,7 +159,19 @@ public final class IMAPClient: @unchecked Sendable {
     // MARK: Changing
 
     public func setSeen(_ uids: [UInt32], _ seen: Bool) async throws {
-        for c in uids.chunked(250) { try await command([.text("UID STORE \(UIDSet.format(c)) \(seen ? "+" : "-")FLAGS.SILENT (\\Seen)")]) }
+        for c in uids.chunked(100) {
+            var failures = 0
+            while true {
+                do {
+                    try await command([.text("UID STORE \(UIDSet.format(c)) \(seen ? "+" : "-")FLAGS.SILENT (\\Seen)")])
+                    break
+                } catch let e as MailError {
+                    guard case .server = e, failures < 4 else { throw e }
+                    failures += 1
+                    try await pause(failures)
+                }
+            }
+        }
     }
 
     /// Finds a folder by its role (`\Trash`, `\All`, `\Archive`), since names differ by language and provider.
@@ -167,26 +194,63 @@ public final class IMAPClient: @unchecked Sendable {
     }
 
     /// Moves mail out of the selected folder. Uses only commands that touch the given messages.
+    ///
+    /// Servers sometimes refuse a large move with a passing error, such as Gmail's "System Error". The move then waits,
+    /// asks what is still here and goes on in smaller groups. What could not be moved comes back in `left`.
     public func move(_ uids: [UInt32], from: String, to: String, progress: (@Sendable (Int) -> Void)? = nil) async throws -> Move {
         guard capabilities.contains("MOVE") || capabilities.contains("UIDPLUS") else { throw MailError.cannotMove }
-        var new: [UInt32] = [], done = 0
-        for c in uids.chunked(200) {
-            let set = UIDSet.format(c)
-            let r: Reply
-            if capabilities.contains("MOVE") {
-                r = try await command([.text("UID MOVE \(set) ")] + quoted(to))
-            } else {
-                r = try await command([.text("UID COPY \(set) ")] + quoted(to))
-                try await command([.text("UID STORE \(set) +FLAGS.SILENT (\\Deleted)")])
-                try await command([.text("UID EXPUNGE \(set)")])
+        var new: [UInt32] = [], pending = uids, stuck: [UInt32] = [], size = 50, failures = 0
+        var problem: String?, lost = false
+        do {
+            while !pending.isEmpty {
+                let group = Array(pending.prefix(size))
+                do {
+                    new += try await moveGroup(group, to: to)
+                    pending.removeFirst(group.count)
+                    failures = 0
+                    size = min(size * 2, 50)
+                } catch MailError.server(let text) {
+                    problem = IMAPClient.readable(text)
+                    failures += 1
+                    try await pause(failures)
+                    // Part of the group may have moved before the error.
+                    let here = Set(try await search([.text("UID " + UIDSet.format(group))]))
+                    let rest = group.filter { here.contains($0) }
+                    pending.removeFirst(group.count)
+                    if group.count == 1, rest.count == 1, failures >= 3 {
+                        stuck += rest
+                        // Several single messages in a row were refused, so the server is refusing everything.
+                        if stuck.count >= 3 { break }
+                    } else { pending = rest + pending }
+                    size = max(group.count / 2, 1)
+                }
+                progress?(uids.count - pending.count - stuck.count)
             }
-            for reply in r.untagged + [r.status] {
-                if let code = reply.code("COPYUID"), let last = code.split(separator: " ").last { new += UIDSet.parse(String(last)) }
-            }
-            done += c.count
-            progress?(done)
+        } catch {
+            problem = error.localizedDescription
+            lost = true
         }
-        return Move(from: from, to: to, newUIDs: new, count: done)
+        let left = stuck + pending
+        return Move(from: from, to: to, newUIDs: new, count: uids.count - left.count, left: left, problem: left.isEmpty ? nil : problem, lostConnection: lost)
+    }
+
+    /// Moves one group and returns the numbers the mail has in its new folder.
+    private func moveGroup(_ uids: [UInt32], to: String) async throws -> [UInt32] {
+        let set = UIDSet.format(uids), r: Reply
+        if capabilities.contains("MOVE") {
+            r = try await command([.text("UID MOVE \(set) ")] + quoted(to))
+        } else {
+            r = try await command([.text("UID COPY \(set) ")] + quoted(to))
+            try await command([.text("UID STORE \(set) +FLAGS.SILENT (\\Deleted)")])
+            try await command([.text("UID EXPUNGE \(set)")])
+        }
+        return (r.untagged + [r.status]).flatMap { reply in
+            reply.code("COPYUID").flatMap { $0.split(separator: " ").last }.map { UIDSet.parse(String($0)) } ?? []
+        }
+    }
+
+    private func pause(_ failures: Int) async throws {
+        try await Task.sleep(nanoseconds: UInt64(retryDelay * pow(2, Double(min(failures, 4) - 1)) * 1_000_000_000))
     }
 
     // MARK: Protocol
@@ -195,6 +259,18 @@ public final class IMAPClient: @unchecked Sendable {
 
     @discardableResult
     func command(_ parts: [Part], answerPrompts: Bool = false) async throws -> Reply {
+        let start = Date(), name = ActivityLog.commandName(parts)
+        do {
+            let r = try await exchange(parts, answerPrompts: answerPrompts)
+            log?("\(name): OK, \(String(format: "%.1f", Date().timeIntervalSince(start))) s")
+            return r
+        } catch {
+            log?("\(name): FAILED, \(String(format: "%.1f", Date().timeIntervalSince(start))) s, \(ActivityLog.clean(error.localizedDescription))")
+            throw error
+        }
+    }
+
+    private func exchange(_ parts: [Part], answerPrompts: Bool) async throws -> Reply {
         try await limited {
             self.tagNumber += 1
             let tag = "A\(self.tagNumber)"
