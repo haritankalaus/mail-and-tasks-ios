@@ -3,13 +3,16 @@ import MailCore
 
 /// Every job opens its own connection and closes it again.
 enum MailService {
-    static func with<T>(_ account: MailAccount, password: String? = nil, _ job: (IMAPClient) async throws -> T) async throws -> T {
-        guard let password = password ?? Keychain.password(for: account.id) else {
-            throw MailError.signIn("The password is missing. Remove the account and add it again.")
+    static func with<T>(_ account: MailAccount, secret: String? = nil, _ job: (IMAPClient) async throws -> T) async throws -> T {
+        guard let secret = secret ?? Keychain.password(for: account.id) else {
+            throw MailError.signIn("The sign-in is missing. Remove the account and add it again.")
         }
+        // For Outlook the stored secret is a refresh token, traded for a short-lived access token.
+        let credential: IMAPClient.Credential = account.provider == .outlook
+            ? .token(try await Microsoft.shared.accessToken(account.id, refresh: secret)) : .password(secret)
         let client = IMAPClient(transport: TLSTransport(host: account.host, port: account.port))
         do {
-            try await client.connect(username: account.username, password: password)
+            try await client.connect(username: account.username, credential: credential)
             let result = try await job(client)
             await client.logout()
             return result
@@ -43,7 +46,7 @@ enum MailService {
         }
         return try await c.envelopes(uids).map { e in
             let from = MIME.address(e.headers["from"] ?? ""), subject = MIME.decodeHeader(e.headers["subject"] ?? "")
-            let bulk = e.headers["list-unsubscribe"] != nil || e.headers["list-id"] != nil || e.headers["precedence"]?.lowercased() == "bulk"
+            let bulk = isBulk(e.headers)
             var k = category[e.uid] ?? Classifier.category(subject: subject, address: from.address, bulk: bulk)
             // Gmail has no "bills" category, and files most of them under updates.
             if k != .promotions, Classifier.category(subject: subject, address: from.address, bulk: bulk) == .bills { k = .bills }
@@ -53,11 +56,15 @@ enum MailService {
         }
     }
 
+    private static func isBulk(_ h: MIME.Headers) -> Bool {
+        h["list-unsubscribe"] != nil || h["list-id"] != nil || h["precedence"]?.lowercased() == "bulk"
+    }
+
     static func search(_ account: MailAccount, _ text: String) async throws -> [MailMessage] {
         try await with(account) { c in
             let validity = try await c.select("INBOX", readOnly: true)
             let uids = c.isGmail ? try await c.gmailSearch("in:inbox " + text)
-                : try await c.search([.text("CHARSET UTF-8 TEXT "), .literal(Data(text.utf8))])
+                : try await c.search([.text(text.utf8.allSatisfy { $0 < 128 } ? "TEXT " : "CHARSET UTF-8 TEXT "), .literal(Data(text.utf8))])
             return try await messages(Array(uids.sorted().suffix(100)), account: account, client: c, validity: validity)
         }
     }
@@ -129,10 +136,12 @@ enum MailService {
                 uids = try await c.gmailSearch("in:inbox \(what) newer_than:\(months)m -is:starred -is:important" + (unreadOnly ? " is:unread" : ""))
             } else {
                 let since = IMAPClient.searchDate(Calendar.current.date(byAdding: .month, value: -months, to: Date()) ?? Date())
-                uids = try await c.search([.text("UNFLAGGED SINCE \(since) " + (unreadOnly ? "UNSEEN " : "") + "HEADER LIST-UNSUBSCRIBE \"\"")])
+                uids = try await c.search([.text("UNFLAGGED SINCE \(since)" + (unreadOnly ? " UNSEEN" : ""))])
             }
             var groups: [String: (String, [UInt32])] = [:], kept = 0
-            for e in try await c.envelopes(uids, fields: "FROM SUBJECT", progress: progress) {
+            for e in try await c.envelopes(uids, fields: "FROM SUBJECT LIST-UNSUBSCRIBE LIST-ID PRECEDENCE", progress: progress) {
+                // Other providers can't search for bulk mail reliably, so it is picked out here by its headers.
+                if !c.isGmail, !isBulk(e.headers) { continue }
                 let from = MIME.address(e.headers["from"] ?? ""), subject = MIME.decodeHeader(e.headers["subject"] ?? "")
                 let k = Classifier.category(subject: subject, address: from.address, bulk: true)
                 if k == .bills || (!c.isGmail && (k == .updates || (k == .social && !social))) { kept += 1; continue }

@@ -1,11 +1,12 @@
 import Foundation
 
 public enum MailProvider: String, Codable, CaseIterable, Sendable {
-    case gmail, icloud, yahoo, other
+    case gmail, outlook, icloud, yahoo, other
 
     public var host: String {
         switch self {
         case .gmail: return "imap.gmail.com"
+        case .outlook: return "outlook.office365.com"
         case .icloud: return "imap.mail.me.com"
         case .yahoo: return "imap.mail.yahoo.com"
         case .other: return ""

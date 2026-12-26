@@ -25,6 +25,12 @@ public protocol MailTransport: Sendable {
 
 /// A small IMAP client. One instance is one connection, used for one job at a time.
 public final class IMAPClient: @unchecked Sendable {
+    public enum Credential: Sendable {
+        case password(String)
+        /// An OAuth access token, which Microsoft requires in place of a password.
+        case token(String)
+    }
+
     public enum Part { case text(String), literal(Data) }
 
     /// Where moved mail came from and went, so that a move can be undone.
@@ -49,13 +55,19 @@ public final class IMAPClient: @unchecked Sendable {
 
     // MARK: Session
 
-    public func connect(username: String, password: String) async throws {
+    public func connect(username: String, credential: Credential) async throws {
         try await limited { try await self.transport.open() }
         let hello = try await limited { try await self.readResponse() }
         guard hello.kind == "OK" || hello.kind == "PREAUTH" else { throw MailError.connection(hello.text) }
         if hello.kind != "PREAUTH" {
             do {
-                try await command([.text("LOGIN ")] + quoted(username) + [.text(" ")] + quoted(password))
+                switch credential {
+                case .password(let p):
+                    try await command([.text("LOGIN ")] + quoted(username) + [.text(" ")] + quoted(p))
+                case .token(let t):
+                    let sasl = Data("user=\(username)\u{1}auth=Bearer \(t)\u{1}\u{1}".utf8).base64EncodedString()
+                    try await command([.text("AUTHENTICATE XOAUTH2 " + sasl)], answerPrompts: true)
+                }
             } catch MailError.server(let text) { throw MailError.signIn(IMAPClient.readable(text)) }
         }
         for r in try await command([.text("CAPABILITY")]).untagged where r.kind == "CAPABILITY" {
@@ -182,7 +194,7 @@ public final class IMAPClient: @unchecked Sendable {
     struct Reply { let untagged: [IMAPResponse]; let status: IMAPResponse }
 
     @discardableResult
-    func command(_ parts: [Part]) async throws -> Reply {
+    func command(_ parts: [Part], answerPrompts: Bool = false) async throws -> Reply {
         try await limited {
             self.tagNumber += 1
             let tag = "A\(self.tagNumber)"
@@ -208,10 +220,17 @@ public final class IMAPClient: @unchecked Sendable {
             while true {
                 let r = try await self.readResponse()
                 if r.tag == tag {
-                    guard r.kind == "OK" else { throw MailError.server(r.text) }
+                    guard r.kind == "OK" else {
+                        if r.text.localizedCaseInsensitiveContains("authenticated but not connected") {
+                            throw MailError.server("IMAP is turned off for this mailbox. Turn it on in Outlook's settings, or ask your IT team.")
+                        }
+                        throw MailError.server(r.text)
+                    }
                     return Reply(untagged: untagged, status: r)
                 }
                 if r.kind != "+" { untagged.append(r) }
+                // A refused token comes back as a prompt, and the server waits for an empty line before it says no.
+                else if answerPrompts { try await self.transport.send(Data("\r\n".utf8)) }
             }
         }
     }

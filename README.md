@@ -1,6 +1,6 @@
 # Mail and tasks for iPhone
 
-A SwiftUI app that signs in to mail accounts over IMAP, sorts mail by category, clears out promotions, and turns bills and deadlines into tasks. There is no server: mail goes straight between the phone and the mail provider, and passwords stay in the Keychain.
+A SwiftUI app that signs in to mail accounts over IMAP (Outlook through Microsoft's own sign-in page), sorts mail by category, clears out promotions, and turns bills and deadlines into tasks. There is no server: mail goes straight between the phone and the mail provider, and passwords stay in the Keychain.
 
 - `MailCore/`: the mail protocol, email decoding, categories and task finding, with tests (`swift test --package-path MailCore`).
 - `App/`: the screens and storage.

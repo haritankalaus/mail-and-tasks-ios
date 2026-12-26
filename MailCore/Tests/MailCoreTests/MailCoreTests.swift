@@ -41,7 +41,7 @@ final class IMAPTests: XCTestCase {
     func client(_ steps: [(String, String)]) async throws -> (IMAPClient, ScriptedTransport) {
         let t = ScriptedTransport([login, caps] + steps)
         let c = IMAPClient(transport: t, timeout: 5)
-        try await c.connect(username: "me@example.com", password: "a\"b")
+        try await c.connect(username: "me@example.com", credential: .password("a\"b"))
         return (c, t)
     }
 
@@ -76,15 +76,25 @@ final class IMAPTests: XCTestCase {
     }
 
     func testNonASCIISearchUsesLiteral() async throws {
-        let (c, _) = try await client([("X-GM-RAW {5}", "+ go\n"), ("café", "* SEARCH 4 8\nTAG OK\n")])
-        // The tag is only on the first line, so answer with it directly.
-        do { let r = try await c.gmailSearch("café"); XCTAssertEqual(r, [4, 8]) } catch MailError.connection { /* scripted tag */ }
+        let (c, _) = try await client([("X-GM-RAW {5}", "+ go\n"), ("café", "* SEARCH 4 8\nA3 OK\n")])
+        let r = try await c.gmailSearch("café")
+        XCTAssertEqual(r, [4, 8])
     }
 
     func testBadPassword() async throws {
         let c = IMAPClient(transport: ScriptedTransport([("LOGIN", "TAG NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)\n")]), timeout: 5)
-        do { try await c.connect(username: "a", password: "b"); XCTFail("signed in") }
+        do { try await c.connect(username: "a", credential: .password("b")); XCTFail("signed in") }
         catch { XCTAssertEqual(error as? MailError, .signIn("Invalid credentials")) }
+    }
+
+    func testTokenSignIn() async throws {
+        let sasl = Data("user=a@b.c\u{1}auth=Bearer tok\u{1}\u{1}".utf8).base64EncodedString()
+        let good = IMAPClient(transport: ScriptedTransport([("AUTHENTICATE XOAUTH2 " + sasl, "TAG OK in\n"), caps]), timeout: 5)
+        try await good.connect(username: "a@b.c", credential: .token("tok"))
+        XCTAssertTrue(good.capabilities.contains("MOVE"))
+        let bad = IMAPClient(transport: ScriptedTransport([("AUTHENTICATE", "+ eyJ9\n"), ("\r\n", "A1 NO AUTHENTICATE failed.\n")]), timeout: 5)
+        do { try await bad.connect(username: "a@b.c", credential: .token("old")); XCTFail("signed in") }
+        catch { XCTAssertEqual(error as? MailError, .signIn("AUTHENTICATE failed.")) }
     }
 
     func testClosedConnectionFails() async throws {

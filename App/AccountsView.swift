@@ -42,15 +42,17 @@ struct AddAccountView: View {
     @State private var host = ""
     @State private var username = ""
     @State private var port = "993"
+    @AppStorage("microsoftAppID") private var appID = ""
     @State private var busy = false
     @State private var problem: String?
 
     private var help: (String, URL?) {
         switch provider {
         case .gmail: return ("Gmail needs an app password, not your normal one. Turn on 2-Step Verification for the account, then create an app password and paste it here.", URL(string: "https://myaccount.google.com/apppasswords"))
+        case .outlook: return ("Works for personal Outlook.com and work Microsoft 365 accounts. Microsoft shows its own sign-in page. The app ID comes from your one-time registration with Microsoft, and is the same for every Outlook account. Your company may need to approve the app.", nil)
         case .icloud: return ("iCloud needs an app-specific password. Create one under Sign-In and Security.", URL(string: "https://account.apple.com"))
         case .yahoo: return ("Yahoo needs an app password. Create one under Account security.", URL(string: "https://login.yahoo.com/account/security"))
-        case .other: return ("Ask your email provider or IT team for the IMAP server name. Microsoft 365 and Outlook.com accounts can't sign in this way.", nil)
+        case .other: return ("Ask your email provider or IT team for the IMAP server name. For Microsoft 365 and Outlook.com, choose Outlook instead.", nil)
         }
     }
 
@@ -59,11 +61,15 @@ struct AddAccountView: View {
             Form {
                 Section {
                     Picker("Provider", selection: $provider) {
-                        Text("Gmail").tag(MailProvider.gmail); Text("iCloud").tag(MailProvider.icloud)
+                        Text("Gmail").tag(MailProvider.gmail); Text("Outlook").tag(MailProvider.outlook); Text("iCloud").tag(MailProvider.icloud)
                         Text("Yahoo").tag(MailProvider.yahoo); Text("Other").tag(MailProvider.other)
                     }
+                    if provider == .outlook {
+                        TextField("Microsoft app ID", text: $appID).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    } else {
                     TextField("Email address", text: $email).keyboardType(.emailAddress).textContentType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField(provider == .other ? "Password" : "App password", text: $password)
+                    }
                     TextField("Name, such as Home or Office", text: $name)
                     if provider == .other {
                         TextField("IMAP server", text: $host).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -78,7 +84,7 @@ struct AddAccountView: View {
                     }
                 }
                 Button { Task { await add() } } label: { if busy { HStack { ProgressView(); Text("Signing in…") } } else { Text("Sign in") } }
-                    .disabled(busy || !email.contains("@") || password.isEmpty || (provider == .other && host.isEmpty))
+                    .disabled(busy || (provider == .outlook ? appID.isEmpty : !email.contains("@") || password.isEmpty) || (provider == .other && host.isEmpty))
             }
             .navigationTitle("Add account").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
@@ -87,6 +93,7 @@ struct AddAccountView: View {
     }
 
     private func add() async {
+        if provider == .outlook { return await addOutlook() }
         let mail = email.trimmingCharacters(in: .whitespaces).lowercased(), user = username.trimmingCharacters(in: .whitespaces)
         guard !store.saved.accounts.contains(where: { $0.email == mail }) else { problem = "That account is already here."; return }
         guard let p = Int(port), (1...65535).contains(p) else { problem = "Check the port. It is usually 993."; return }
@@ -96,8 +103,23 @@ struct AddAccountView: View {
                             host: provider == .other ? host.trimmingCharacters(in: .whitespaces) : provider.host,
                             port: provider == .other ? p : 993, username: provider == .other && !user.isEmpty ? user : mail)
         busy = true; problem = nil
-        do { try await store.add(a, password: secret); await Reminders.ask(); dismiss() }
+        do { try await store.add(a, secret: secret); await Reminders.ask(); dismiss() }
         catch { problem = error.localizedDescription }
         busy = false
+    }
+
+    private func addOutlook() async {
+        busy = true; problem = nil
+        defer { busy = false }
+        do {
+            let id = UUID()
+            let signIn = try await Microsoft.shared.signIn(id, clientID: appID.trimmingCharacters(in: .whitespaces))
+            guard !store.saved.accounts.contains(where: { $0.email == signIn.email }) else { problem = "\(signIn.email) is already here."; return }
+            try await store.add(MailAccount(id: id, name: name.trimmingCharacters(in: .whitespaces), email: signIn.email, provider: .outlook,
+                                            host: MailProvider.outlook.host, username: signIn.email), secret: signIn.refresh)
+            await Reminders.ask()
+            dismiss()
+        } catch is CancellationError { problem = nil }
+        catch { problem = error.localizedDescription }
     }
 }

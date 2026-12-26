@@ -55,10 +55,11 @@ final class AppStore: ObservableObject {
 
     // MARK: Accounts
 
-    func add(_ account: MailAccount, password: String) async throws {
+    func add(_ account: MailAccount, secret: String) async throws {
         // Sign in once before saving anything.
-        try await MailService.with(account, password: password) { c in _ = try await c.select("INBOX", readOnly: true) }
-        try Keychain.save(password, for: account.id)
+        try await MailService.with(account, secret: secret) { c in _ = try await c.select("INBOX", readOnly: true) }
+        // Microsoft may already have replaced the refresh token during that sign-in, and saved the new one.
+        if account.provider != .outlook || Keychain.password(for: account.id) == nil { try Keychain.save(secret, for: account.id) }
         saved.accounts.append(account)
         persist()
         Task { await check() }

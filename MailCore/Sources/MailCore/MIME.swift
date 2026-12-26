@@ -47,7 +47,7 @@ public enum MIME {
         }
         while i < b.count {
             if b[i] == 61 {
-                if i + 2 < b.count + 0, let h = hex(b[i + 1]), let l = hex(b[i + 2]) { out.append(h << 4 | l); i += 3; continue }
+                if i + 2 < b.count, let h = hex(b[i + 1]), let l = hex(b[i + 2]) { out.append(h << 4 | l); i += 3; continue }
                 if i + 1 < b.count, b[i + 1] == 10 { i += 2; continue }
                 if i + 2 < b.count, b[i + 1] == 13, b[i + 2] == 10 { i += 3; continue }
             }
