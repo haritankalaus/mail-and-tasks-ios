@@ -33,6 +33,7 @@ struct MailView: View {
                         if let p = store.problems[a.id] { Label("\(a.label): \(p)", systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.red) }
                     }
                     if let problem { Text(problem).font(.subheadline).foregroundStyle(.red) }
+                    if !shown.isEmpty { selectAll(chosen: chosen.count, shown: shown) }
                     ForEach(visible) { m in
                         row(m)
                             .swipeActions(edge: .trailing) {
@@ -58,7 +59,7 @@ struct MailView: View {
                 .listStyle(.plain)
                 .onChange(of: page) { scroll.scrollTo(results == nil ? "top" : visible.first?.id ?? "top", anchor: .top) }
             }
-            .safeAreaInset(edge: .bottom) { if selecting { selectionBar(chosen, visible: visible, shown: shown) } }
+            .safeAreaInset(edge: .bottom) { if selecting { selectionBar(chosen, visible: visible) } }
             .confirmationDialog("Move \(chosen.count.formatted()) \(chosen.count == 1 ? "email" : "emails") to trash?", isPresented: $asking, titleVisibility: .visible) {
                 Button("Move to trash", role: .destructive) { run { await act(chosen, .trash) } }
             }
@@ -116,13 +117,25 @@ struct MailView: View {
         }.buttonStyle(.bordered)
     }
 
+    /// Always in the list, so that everything can be picked without tapping Select first.
+    private func selectAll(chosen: Int, shown: [MailMessage]) -> some View {
+        let all = chosen == shown.count
+        return Button { selecting = true; picked = all ? [] : Set(shown.map(\.id)) } label: {
+            HStack {
+                Image(systemName: all ? "checkmark.square.fill" : chosen > 0 ? "minus.square.fill" : "square")
+                    .font(.title2).foregroundStyle(chosen > 0 ? Color.primary : .secondary)
+                Text("Select all \(shown.count.formatted())")
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(working).accessibilityAddTraits(all ? .isSelected : [])
+    }
+
     @ViewBuilder private func row(_ m: MailMessage) -> some View {
         let label = MailRow(message: m, account: store.account(m.accountID)?.label ?? "")
         if selecting {
             let on = picked.contains(m.id)
             Button { if on { picked.remove(m.id) } else { picked.insert(m.id) } } label: {
                 HStack {
-                    Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.title2).foregroundStyle(on ? Color.primary : .secondary)
+                    Image(systemName: on ? "checkmark.square.fill" : "square").font(.title2).foregroundStyle(on ? Color.primary : .secondary)
                     label
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(working).accessibilityAddTraits(on ? .isSelected : [])
@@ -131,14 +144,13 @@ struct MailView: View {
         }
     }
 
-    private func selectionBar(_ chosen: [MailMessage], visible: [MailMessage], shown: [MailMessage]) -> some View {
+    private func selectionBar(_ chosen: [MailMessage], visible: [MailMessage]) -> some View {
         VStack(spacing: 10) {
             HStack {
                 Button("Select page") { picked.formUnion(visible.map(\.id)) }
                 Spacer()
                 if working { ProgressView(); Spacer() }
-                if shown.count > visible.count { Button("Select all \(shown.count.formatted())") { picked = Set(shown.map(\.id)) } }
-                else { Button("Clear") { picked = [] }.disabled(chosen.isEmpty) }
+                Button("Clear") { picked = [] }.disabled(chosen.isEmpty)
             }.font(.subheadline)
             HStack {
                 Button { run { await setSeen(chosen, true) } } label: { Text("Read").frame(maxWidth: .infinity) }

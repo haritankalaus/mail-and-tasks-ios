@@ -67,7 +67,7 @@ jobs:
           xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" build/sim/Build/Products/Debug-iphonesimulator/MailTasks.app
           mkdir -p out/screens
-          # Mac minutes are limited, so a branch can name the few screens it needs in ci/screens.
+          # Mac minutes are limited, so ci/screens can name just the screens a change touches.
           for tab in $(cat ci/screens 2>/dev/null || echo home tasks mail clean accounts add select); do
             xcrun simctl terminate "$id" app.mailtasks.ios || true
             args="-tab $tab"
