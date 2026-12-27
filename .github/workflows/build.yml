@@ -2,6 +2,11 @@ name: Build iPhone app
 on:
   push:
   workflow_dispatch:
+    inputs:
+      simulator:
+        description: Also test on the Mac and take simulator screenshots (about 10 more Mac minutes)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -32,8 +37,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      # Mac minutes use up the account's free allowance about ten times faster than Linux ones, so a push only builds the app.
       - name: Test the mail code
-        if: github.ref == 'refs/heads/main'
+        if: inputs.simulator
         run: REACH=1 swift test --package-path MailCore
       - name: Make the Xcode project
         run: |
@@ -58,6 +64,7 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: gh release create "$TAG" out/MailTasks.ipa --target "$GITHUB_SHA" --prerelease --title "Build ${{ github.run_number }}" --notes "Unsigned iPhone app. Not yet checked on a simulator."
       - name: Run it on a simulator
+        if: inputs.simulator
         run: |
           set -o pipefail
           id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if 'iPhone' in x['name']][-1])")
@@ -90,14 +97,14 @@ jobs:
             grep -q app.mailtasks.ios <<< "$running" || { echo "error: the app closed on $tab"; exit 1; }
           done
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && inputs.simulator
         with:
           name: screens
           path: out/screens
       - name: Put the screenshots on the releases page
-        if: always() && github.ref == 'refs/heads/main'
+        if: always() && inputs.simulator && github.ref == 'refs/heads/main'
         run: gh release upload "$TAG" out/screens/*.png
       - name: Mark the release as checked
-        if: github.ref == 'refs/heads/main'
+        if: inputs.simulator && github.ref == 'refs/heads/main'
         run: |
           gh release edit "$TAG" --prerelease=false --latest --notes "Unsigned iPhone app. Opened on a simulator without problems."
