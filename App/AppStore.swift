@@ -108,6 +108,12 @@ final class AppStore: ObservableObject {
 
     // MARK: Checking mail
 
+    /// A check that goes on even if the pull-to-refresh that started it is cancelled.
+    func refresh() async {
+        let job = Task<Void, Never> { _ = await self.check() }
+        await job.value
+    }
+
     /// Checks every account and turns new bills and deadlines into tasks. Returns the tasks it added.
     @discardableResult
     func check() async -> [TaskItem] {

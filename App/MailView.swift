@@ -29,33 +29,15 @@ struct MailView: View {
                     if results == nil {
                         categories.listRowInsets(EdgeInsets()).listRowSeparator(.hidden).id("top")
                     }
-                    ForEach(store.saved.accounts) { a in
-                        if let p = store.problems[a.id] { Label("\(a.label): \(p)", systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.red) }
-                    }
-                    if let problem { Text(problem).font(.subheadline).foregroundStyle(.red) }
-                    if let p = store.progress { Text(p).font(.subheadline).foregroundStyle(.secondary) }
+                    status
                     if !visible.isEmpty { selectPage(visible, paged: paging.pages > 1) }
                     ForEach(visible) { m in
-                        row(m)
-                            .swipeActions(edge: .trailing) {
-                                if !selecting {
-                                    Button("Trash", role: .destructive) { Task { await act([m], .trash) } }
-                                    Button("Archive") { Task { await act([m], .archive) } }.tint(.gray)
-                                }
-                            }
-                            .swipeActions(edge: .leading) {
-                                if !selecting { Button(m.unread ? "Read" : "Unread") { Task { await setSeen([m], m.unread) } }.tint(.blue) }
-                            }
+                        swipeRow(m)
                     }
                     if paging.pages > 1 {
                         pager(paging).listRowSeparator(.hidden)
                     }
-                    if searching || (store.checking && store.saved.messages.isEmpty) { ProgressView().frame(maxWidth: .infinity) }
-                    else if shown.isEmpty {
-                        Text(store.saved.accounts.isEmpty ? "Add a mail account under Accounts to see your mail here."
-                             : results != nil ? "No mail matches that search." : "No \(unreadOnly ? "unread " : "")mail here from the last 12 months.")
-                            .foregroundStyle(.secondary)
-                    }
+                    ending(isEmpty: shown.isEmpty)
                 }
                 .listStyle(.plain)
                 .onChange(of: page) { picked = []; scroll.scrollTo(results == nil ? "top" : visible.first?.id ?? "top", anchor: .top) }
@@ -91,8 +73,38 @@ struct MailView: View {
                 try? await Task.sleep(for: .seconds(1))
                 selecting = true; picked = Set(self.shown.prefix(100).map(\.id))
             }
-            .refreshable { await Task { await store.check() }.value }
+            .refreshable { await store.refresh() }
         }
+    }
+
+    @ViewBuilder private var status: some View {
+        ForEach(store.saved.accounts) { a in
+            if let p = store.problems[a.id] { Label("\(a.label): \(p)", systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.red) }
+        }
+        if let problem { Text(problem).font(.subheadline).foregroundStyle(.red) }
+        if let p = store.progress { Text(p).font(.subheadline).foregroundStyle(.secondary) }
+    }
+
+    @ViewBuilder private func ending(isEmpty: Bool) -> some View {
+        if searching || (store.checking && store.saved.messages.isEmpty) { ProgressView().frame(maxWidth: .infinity) }
+        else if isEmpty {
+            Text(store.saved.accounts.isEmpty ? "Add a mail account under Accounts to see your mail here."
+                 : results != nil ? "No mail matches that search." : "No \(unreadOnly ? "unread " : "")mail here from the last 12 months.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func swipeRow(_ m: MailMessage) -> some View {
+        row(m)
+            .swipeActions(edge: .trailing) {
+                if !selecting {
+                    Button("Trash", role: .destructive) { Task { await act([m], .trash) } }
+                    Button("Archive") { Task { await act([m], .archive) } }.tint(.gray)
+                }
+            }
+            .swipeActions(edge: .leading) {
+                if !selecting { Button(m.unread ? "Read" : "Unread") { Task { await setSeen([m], m.unread) } }.tint(.blue) }
+            }
     }
 
     private var categories: some View {

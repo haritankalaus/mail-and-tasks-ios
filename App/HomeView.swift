@@ -37,7 +37,7 @@ struct HomeView: View {
                 }
             }
             .navigationTitle("Home")
-            .refreshable { await Task { await store.check() }.value }
+            .refreshable { await store.refresh() }
             .sheet(item: $editing) { TaskEditor(task: $0) }
         }
     }
