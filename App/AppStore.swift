@@ -8,6 +8,8 @@ final class AppStore: ObservableObject {
 
     @Published private(set) var saved = SavedData()
     @Published private(set) var checking = false
+    /// How much older mail is still to be downloaded, while that is happening.
+    @Published private(set) var progress: String?
     @Published private(set) var problems: [UUID: String] = [:]
     @Published var notice: Notice?
     @Published var tab: String = {
@@ -28,6 +30,12 @@ final class AppStore: ObservableObject {
     /// Set when the saved file exists but can't be read, so that it is never overwritten with an empty one.
     private var locked = false
     private var changing = 0
+    /// Mail is kept in its own file, because a year of it is large and tasks are saved often.
+    private let mailFile = URL.applicationSupportDirectory.appending(path: "mail.json")
+    private static let disk = DispatchQueue(label: "mail.disk", qos: .utility)
+    private var reading: Task<Void, Never>?
+    /// Mail moved away since the running check began, which that check must not bring back.
+    private var gone: Set<String> = []
 
     init() {
         if demo { saved = Demo.data; return }
@@ -36,7 +44,7 @@ final class AppStore: ObservableObject {
 
     private func load() {
         guard FileManager.default.fileExists(atPath: file.path) else { return }
-        do { saved = try JSONDecoder().decode(SavedData.self, from: Data(contentsOf: file)); locked = false }
+        do { saved = try JSONDecoder().decode(SavedData.self, from: Data(contentsOf: file)); locked = false; loadMail() }
         catch is DecodingError {
             try? FileManager.default.moveItem(at: file, to: file.deletingLastPathComponent().appending(path: "store-\(Int(Date().timeIntervalSince1970)).bad"))
             notice = Notice(text: "Saved tasks could not be read. A copy was kept.")
@@ -45,8 +53,34 @@ final class AppStore: ObservableObject {
 
     private func persist() {
         guard !demo, !locked else { return }
-        do { try JSONEncoder().encode(saved).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
+        var rest = saved
+        rest.messages = []
+        do { try JSONEncoder().encode(rest).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
         catch { notice = Notice(text: "Could not save. Is the iPhone's storage full?") }
+    }
+
+    private func loadMail() {
+        // Versions before the mail file kept mail with the tasks.
+        guard saved.messages.isEmpty else { persistMail(); return }
+        let file = mailFile
+        reading = Task {
+            let read = Task.detached(priority: .userInitiated) { () -> [MailMessage] in
+                guard let data = try? Data(contentsOf: file) else { return [] }
+                return (try? JSONDecoder().decode([MailMessage].self, from: data)) ?? []
+            }
+            let mail = await read.value, accounts = Set(saved.accounts.map(\.id))
+            if saved.messages.isEmpty { saved.messages = mail.filter { accounts.contains($0.accountID) } }
+            reading = nil
+        }
+    }
+
+    private func persistMail() {
+        guard !demo, !locked else { return }
+        let mail = saved.messages, file = mailFile
+        AppStore.disk.async {
+            // If this fails, the mail is downloaded again.
+            try? JSONEncoder().encode(mail).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
     }
 
     func account(_ id: UUID) -> MailAccount? { saved.accounts.first { $0.id == id } }
@@ -69,6 +103,7 @@ final class AppStore: ObservableObject {
         saved.messages.removeAll { $0.accountID == account.id }
         problems[account.id] = nil
         persist()
+        persistMail()
     }
 
     // MARK: Checking mail
@@ -80,24 +115,47 @@ final class AppStore: ObservableObject {
         // Reading and changing the same mailbox at once gives the server more reason to refuse.
         guard !demo, !checking, !locked, changing == 0, !saved.accounts.isEmpty else { return [] }
         checking = true
-        defer { checking = false }
+        gone = []
+        var keptAwake = false
+        defer {
+            checking = false; progress = nil
+            if keptAwake { UIApplication.shared.isIdleTimerDisabled = false }
+        }
+        await reading?.value
         var added: [TaskItem] = [], anyWorked = false
         for a in saved.accounts {
+            // Tasks come from the last 30 days only. A year of old bills would all show up as past due.
+            let recent = Date().addingTimeInterval(-30 * 86400)
+            var looked = false, batches = 0
+            func look() async throws {
+                looked = true
+                added += try await findTasks(in: saved.messages.filter { $0.accountID == a.id && $0.date > recent }, a)
+            }
             do {
-                let list = try await MailService.inbox(a, known: saved.messages.filter { $0.accountID == a.id })
+                try await MailService.inbox(a) { validity, inbox, unread in
+                    InboxMerge.update(&saved.messages, account: a.id, validity: validity, inbox: inbox, unread: unread)
+                } batch: { mail, left in
+                    guard account(a.id) != nil else { throw CancellationError() }
+                    InboxMerge.add(mail, to: &saved.messages, gone: gone)
+                    progress = left > 0 ? "Loading older mail from \(a.label): \(left.formatted()) to go" : nil
+                    batches += 1
+                    // The first download of a year can take minutes, and stops if the iPhone locks itself.
+                    if left > 0, !keptAwake { keptAwake = true; UIApplication.shared.isIdleTimerDisabled = true }
+                    if batches % 4 == 0 { persistMail() }
+                    if !looked, let last = mail.last, last.date < recent { try await look() }
+                }
                 guard account(a.id) != nil else { continue }
-                saved.messages.removeAll { $0.accountID == a.id }
-                saved.messages += list
-                saved.messages.sort { $0.date > $1.date }
-                added += try await findTasks(in: list, a)
+                if !looked { try await look() }
                 problems[a.id] = nil
                 anyWorked = true
-            } catch is CancellationError { break }
-            catch { problems[a.id] = error.localizedDescription }
-            if Task.isCancelled { break }
+            } catch {
+                if Task.isCancelled { break }
+                if account(a.id) != nil, !(error is CancellationError) { problems[a.id] = error.localizedDescription }
+            }
         }
         if anyWorked { saved.lastCheck = Date() }
         persist()
+        persistMail()
         if !added.isEmpty { Reminders.reschedule(saved.tasks) }
         return added
     }
@@ -183,12 +241,21 @@ final class AppStore: ObservableObject {
                 changed.formUnion(g.mail.map(\.id))
             } catch { notice = Notice(text: "\(g.account.label): \(error.localizedDescription)") }
         }
-        for i in saved.messages.indices where changed.contains(saved.messages[i].id) { saved.messages[i].unread = !seen }
-        if !changed.isEmpty { persist() }
+        if !changed.isEmpty {
+            // Changed in a copy, because every write to `saved` copies the whole list.
+            var mail = saved.messages
+            for i in mail.indices where changed.contains(mail[i].id) { mail[i].unread = !seen }
+            saved.messages = mail
+            persistMail()
+        }
         return changed
     }
 
-    func forget(_ ids: Set<String>) { saved.messages.removeAll { ids.contains($0.id) }; persist() }
+    func forget(_ ids: Set<String>) {
+        if checking { gone.formUnion(ids) }
+        saved.messages.removeAll { ids.contains($0.id) }
+        persistMail()
+    }
 
     // MARK: Tasks
 

@@ -17,25 +17,27 @@ struct HomeView: View {
                 payments("Upcoming", pay.upcoming)
                 payments("No due date", pay.undated)
                 Section {
+                    let counts = CategoryCounts(store.saved.messages)
                     ForEach(MailCategory.allCases) { c in
-                        let mail = store.saved.messages.filter { $0.category == c }, unread = mail.filter(\.unread).count
+                        let total = counts.total[c] ?? 0, unread = counts.unread[c] ?? 0
                         Button { store.category = c; store.tab = "mail" } label: {
                             HStack {
                                 Text(c.title).foregroundStyle(.primary)
                                 Spacer()
                                 Text("\(unread.formatted()) unread").bold(unread > 0)
-                                Text("of \(mail.count.formatted())").foregroundStyle(.secondary)
+                                Text("of \(total.formatted())").foregroundStyle(.secondary)
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }
-                } header: { Text("Mail in the last 30 days") } footer: {
-                    if store.checking { Text("Checking mail…") }
+                } header: { Text("Mail in the last 12 months") } footer: {
+                    if let p = store.progress { Text(p) }
+                    else if store.checking { Text("Checking mail…") }
                     else if let d = store.saved.lastCheck { Text("Last checked \(d.formatted(date: .abbreviated, time: .shortened))") }
                     else { Text("Add a mail account under Accounts to fill this in.") }
                 }
             }
             .navigationTitle("Home")
-            .refreshable { await store.check() }
+            .refreshable { await Task { await store.check() }.value }
             .sheet(item: $editing) { TaskEditor(task: $0) }
         }
     }

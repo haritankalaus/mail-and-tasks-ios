@@ -33,6 +33,7 @@ struct MailView: View {
                         if let p = store.problems[a.id] { Label("\(a.label): \(p)", systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.red) }
                     }
                     if let problem { Text(problem).font(.subheadline).foregroundStyle(.red) }
+                    if let p = store.progress { Text(p).font(.subheadline).foregroundStyle(.secondary) }
                     if !visible.isEmpty { selectPage(visible, paged: paging.pages > 1) }
                     ForEach(visible) { m in
                         row(m)
@@ -52,7 +53,7 @@ struct MailView: View {
                     if searching || (store.checking && store.saved.messages.isEmpty) { ProgressView().frame(maxWidth: .infinity) }
                     else if shown.isEmpty {
                         Text(store.saved.accounts.isEmpty ? "Add a mail account under Accounts to see your mail here."
-                             : results != nil ? "No mail matches that search." : "No \(unreadOnly ? "unread " : "")mail here from the last 30 days.")
+                             : results != nil ? "No mail matches that search." : "No \(unreadOnly ? "unread " : "")mail here from the last 12 months.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -90,15 +91,16 @@ struct MailView: View {
                 try? await Task.sleep(for: .seconds(1))
                 selecting = true; picked = Set(self.shown.prefix(100).map(\.id))
             }
-            .refreshable { await store.check() }
+            .refreshable { await Task { await store.check() }.value }
         }
     }
 
     private var categories: some View {
         ScrollView(.horizontal, showsIndicators: false) {
+            let counts = CategoryCounts(store.saved.messages, account: account)
             HStack {
                 ForEach(MailCategory.allCases) { c in
-                    let n = store.saved.messages.filter { $0.category == c && $0.unread && (account == nil || $0.accountID == account) }.count
+                    let n = counts.unread[c] ?? 0
                     Button(n > 0 ? "\(c.title) \(n)" : c.title) { store.category = c }
                         .buttonStyle(.borderedProminent)
                         .tint(c == store.category ? Color.primary : Color(.secondarySystemFill))
@@ -203,13 +205,20 @@ struct MailRow: View {
     let message: MailMessage
     let account: String
 
+    private var date: String {
+        let cal = Calendar.current, d = message.date
+        if cal.isDateInToday(d) { return d.formatted(date: .omitted, time: .shortened) }
+        if cal.isDate(d, equalTo: Date(), toGranularity: .year) { return d.formatted(.dateTime.day().month()) }
+        return d.formatted(.dateTime.day().month().year())
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 if message.unread { Circle().fill(.blue).frame(width: 9, height: 9).accessibilityLabel("Unread") }
                 Text(message.sender).fontWeight(message.unread ? .bold : .regular).lineLimit(1)
                 Spacer()
-                Text(Calendar.current.isDateInToday(message.date) ? message.date.formatted(date: .omitted, time: .shortened) : message.date.formatted(.dateTime.day().month()))
+                Text(date)
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             Text(message.subject).fontWeight(message.unread ? .semibold : .regular).lineLimit(2)

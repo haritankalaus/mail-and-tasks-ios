@@ -14,6 +14,8 @@ struct MailTasksApp: App {
                 .task(id: phase) {
                     // While the app is open, look for new mail every two minutes.
                     while phase == .active, !Task.isCancelled {
+                        // A check that was interrupted a moment ago may still be ending.
+                        while store.checking, !Task.isCancelled { try? await Task.sleep(for: .seconds(1)) }
                         await store.check()
                         try? await Task.sleep(for: .seconds(120))
                     }

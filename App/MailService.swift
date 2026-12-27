@@ -26,28 +26,44 @@ enum MailService {
         }
     }
 
-    /// The last 30 days of the inbox. Headers already on the phone are not downloaded again.
-    static func inbox(_ account: MailAccount, known: [MailMessage]) async throws -> [MailMessage] {
-        try await with(account) { c in
+    /// The app lists this much mail. The cap is for a mailbox so large that the phone would struggle.
+    static let days = 365, most = 30_000
+
+    /// Reads the last year of the inbox. `begin` gets what the server has and answers with what is already on the phone.
+    /// The rest arrives through `batch`, newest first, so a long first download can be used, and stopped, at any time.
+    static func inbox(_ account: MailAccount,
+                      begin: @MainActor (_ validity: UInt32, _ inbox: Set<UInt32>, _ unread: Set<UInt32>) -> Set<UInt32>,
+                      batch: @MainActor (_ mail: [MailMessage], _ left: Int) async throws -> Void) async throws {
+        try await with(account) { (c: IMAPClient) async throws -> Void in
             let validity = try await c.select("INBOX", readOnly: true)
-            let since = "SINCE " + IMAPClient.searchDate(Date().addingTimeInterval(-30 * 86400))
-            let uids = Array(try await c.search([.text(since)]).sorted().suffix(3000))
+            let since = "SINCE " + IMAPClient.searchDate(Date().addingTimeInterval(-Double(days) * 86400))
+            let uids = Array(try await c.search([.text(since)]).sorted().suffix(most))
             let unseen = Set(try await c.search([.text("UNSEEN " + since)]))
-            let old = Dictionary(known.filter { $0.uidValidity == validity }.map { ($0.uid, $0) }, uniquingKeysWith: { a, _ in a })
-            let fresh = try await messages(uids.filter { old[$0] == nil }, account: account, client: c, validity: validity)
-            let have = Set(uids)
-            return (old.values.filter { have.contains($0.uid) } + fresh).map { var m = $0; m.unread = unseen.contains(m.uid); return m }
+            let known = await begin(validity, Set(uids), unseen)
+            let fresh = Array(uids.filter { !known.contains($0) }.reversed())
+            guard !fresh.isEmpty else { return }
+            let gmail = try await gmailCategories(c)
+            var left = fresh.count
+            for group in fresh.chunked(500) {
+                let mail = try await messages(group, gmail: gmail, account: account, client: c, validity: validity)
+                left -= group.count
+                try await batch(mail, left)
+            }
         }
     }
 
-    private static func messages(_ uids: [UInt32], account: MailAccount, client c: IMAPClient, validity: UInt32) async throws -> [MailMessage] {
-        guard !uids.isEmpty else { return [] }
+    private static func gmailCategories(_ c: IMAPClient) async throws -> [UInt32: MailCategory] {
+        guard c.isGmail else { return [:] }
         var category: [UInt32: MailCategory] = [:]
-        if c.isGmail {
-            for (q, k) in [("updates", MailCategory.updates), ("forums", .social), ("social", .social), ("promotions", .promotions)] {
-                for u in try await c.gmailSearch("in:inbox category:\(q) newer_than:31d") { category[u] = k }
-            }
+        for (q, k) in [("updates", MailCategory.updates), ("forums", .social), ("social", .social), ("promotions", .promotions)] {
+            for u in try await c.gmailSearch("in:inbox category:\(q) newer_than:\(days + 1)d") { category[u] = k }
         }
+        return category
+    }
+
+    private static func messages(_ uids: [UInt32], gmail category: [UInt32: MailCategory], account: MailAccount, client c: IMAPClient,
+                                 validity: UInt32) async throws -> [MailMessage] {
+        guard !uids.isEmpty else { return [] }
         return try await c.envelopes(uids).map { e in
             let from = MIME.address(e.headers["from"] ?? ""), subject = MIME.decodeHeader(e.headers["subject"] ?? "")
             let bulk = isBulk(e.headers)
@@ -69,7 +85,7 @@ enum MailService {
             let validity = try await c.select("INBOX", readOnly: true)
             let uids = c.isGmail ? try await c.gmailSearch("in:inbox " + text)
                 : try await c.search([.text(text.utf8.allSatisfy { $0 < 128 } ? "TEXT " : "CHARSET UTF-8 TEXT "), .literal(Data(text.utf8))])
-            return try await messages(Array(uids.sorted().suffix(100)), account: account, client: c, validity: validity)
+            return try await messages(Array(uids.sorted().suffix(100)), gmail: try await gmailCategories(c), account: account, client: c, validity: validity)
         }
     }
 
